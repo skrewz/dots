@@ -21,4 +21,10 @@ animals=(
 
 emoji="${animals[RANDOM % ${#animals[@]}]}"
 
-wtype "$emoji"
+# wtype 0.4 hands out keycodes in order of first use, starting at keycode 1:
+# the physical Escape key. QtWebEngine (qutebrowser) reports an emoji typed
+# there as an Escape press (keyCode 27) and inserts nothing, so tap Shift
+# first to take that slot and move the emoji onto the next one. wtype 0.5
+# keeps literal text off control keys (https://github.com/atx/wtype/pull/77),
+# after which the Shift tap can go.
+wtype -k Shift_L "$emoji"

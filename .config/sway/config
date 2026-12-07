@@ -200,7 +200,9 @@ mouse_warping container
 bindsym --locked XF86MonBrightnessUp exec sudo light -T 1.4
 bindsym --locked XF86MonBrightnessDown exec sudo light -T 0.72
 
-bindsym $mod+period exec ~/repos/bemoji/bemoji --type -c -n
+# The Shift tap works around wtype 0.4 typing a lone character on the Escape
+# keycode; see scripts/random-animal-emoji.sh.
+bindsym $mod+period exec BEMOJI_TYPE_CMD='wtype -s 30 -k Shift_L' ~/repos/bemoji/bemoji --type -c -n
 bindsym $mod+Shift+period exec ~/.config/sway/scripts/random-animal-emoji.sh
 bindsym $mod+F7 exec ~/repos/independent-scripts/automatic_webcam_pic/take_video_and_announce.sh --manual --capture-screenshot
 
