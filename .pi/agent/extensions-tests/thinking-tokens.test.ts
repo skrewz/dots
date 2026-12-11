@@ -104,6 +104,43 @@ check(
 	thinkingLabelFor(assistantMessage(10, 1234)) === "Thought (1234 reasoning tokens)",
 	thinkingLabelFor(assistantMessage(10, 1234)),
 );
+
+// A thinking run is over when visible output follows it, not when the message
+// is: pi streams text and tool calls into the same message.
+function thinkingThen(tail: readonly { type: string; text?: string; name?: string; id?: string }[]) {
+	return {
+		role: "assistant" as const,
+		content: [{ type: "thinking" as const, thinking: "a".repeat(400) }, ...tail],
+		stopReason: "stop" as const,
+		usage: { reasoning: 1810 },
+	};
+}
+
+check(
+	"text after the thinking reads in the past tense mid-message",
+	thinkingLabelFor(thinkingThen([{ type: "text", text: "Let me look." }]), undefined, true, "⠹") ===
+		"Thought (1810 reasoning tokens)",
+	thinkingLabelFor(thinkingThen([{ type: "text", text: "Let me look." }]), undefined, true, "⠹"),
+);
+check(
+	"a tool call after the thinking reads in the past tense mid-message",
+	thinkingLabelFor(thinkingThen([{ type: "toolCall", name: "bash", id: "t1" }]), undefined, true, "⠹") ===
+		"Thought (1810 reasoning tokens)",
+	thinkingLabelFor(thinkingThen([{ type: "toolCall", name: "bash", id: "t1" }]), undefined, true, "⠹"),
+);
+// Nothing visible has started yet, so the run is still going.
+check(
+	"a text block with no characters in it keeps the present tense",
+	thinkingLabelFor(thinkingThen([{ type: "text", text: "" }]), undefined, true, "⠹") ===
+		"⠹ Thinking... (1810 reasoning tokens)",
+	thinkingLabelFor(thinkingThen([{ type: "text", text: "" }]), undefined, true, "⠹"),
+);
+check(
+	"whitespace-only text keeps the present tense",
+	thinkingLabelFor(thinkingThen([{ type: "text", text: "  \n" }]), undefined, true, "⠹") ===
+		"⠹ Thinking... (1810 reasoning tokens)",
+	thinkingLabelFor(thinkingThen([{ type: "text", text: "  \n" }]), undefined, true, "⠹"),
+);
 check(
 	"big counts are written out, never abbreviated",
 	thinkingLabelFor(assistantMessage(10, 14_000)) === "Thought (14000 reasoning tokens)",
@@ -194,6 +231,39 @@ live.updateContent(assistantMessage(400) as never, true);
 live.invalidate();
 check("invalidate() while streaming stays in the present tense", rendered(live).includes("Thinking... (100 reasoning tokens)"), rendered(live));
 check("invalidate() while streaming keeps spinning", spinning(coloured(live)), coloured(live));
+
+// --- output that follows a run ends it, mid-message ---
+// isStreaming covers the whole message, so on its own it left the label
+// spinning above an already-running tool call.
+
+const midTurn = new AssistantMessageComponent(undefined, true);
+midTurn.updateContent(thinkingThen([{ type: "toolCall", name: "bash", id: "t1" }]) as never, true);
+check(
+	"a streamed tool call renders the run in the past tense",
+	rendered(midTurn).includes("Thought (1810 reasoning tokens)"),
+	rendered(midTurn),
+);
+check("a streamed tool call stops the spinner", !spinning(coloured(midTurn)), coloured(midTurn));
+midTurn.invalidate();
+check(
+	"re-rendering a mid-message block keeps the past tense",
+	rendered(midTurn).includes("Thought (1810 reasoning tokens)"),
+	rendered(midTurn),
+);
+midTurn.updateContent(thinkingThen([{ type: "text", text: "Let me look at the most recent candidate." }]) as never, true);
+check(
+	"streamed text renders the run in the past tense",
+	rendered(midTurn).includes("Thought (1810 reasoning tokens)"),
+	rendered(midTurn),
+);
+// And the same block is still present tense while reasoning is the newest thing
+// in the message, so this cannot overshoot into "Thought" before output starts.
+midTurn.updateContent(thinkingThen([]) as never, true);
+check(
+	"a run with nothing after it yet stays in the present tense",
+	rendered(midTurn).includes("Thinking... (1810 reasoning tokens)") && spinning(coloured(midTurn)),
+	coloured(midTurn),
+);
 
 const resumed = new AssistantMessageComponent(assistantMessage(400, 1810) as never, true);
 check("a resumed session's block reads in the past tense", rendered(resumed).includes("Thought (1810 reasoning tokens)"), rendered(resumed));

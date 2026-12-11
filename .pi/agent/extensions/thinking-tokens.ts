@@ -30,23 +30,26 @@
  *   - the number freezes at that message's final count;
  *   - older blocks are never touched again.
  *
- * Wording follows the block's state. `updateContent(message, isStreaming)` is
- * Pi's own end-of-block signal: it passes `true` on `message_start` and every
- * `message_update`, and `false` on `message_end` (`interactive-mode.js`). The
- * component also stores that flag, so re-renders that omit the argument —
- * `invalidate()`, the Ctrl+T `setHideThinkingBlock()` toggle — keep the state
- * of the block they belong to. Hence "⠋ Thinking... (78 reasoning tokens)" while
- * reasoning, "Thought (78 reasoning tokens)" once over. Historical messages,
- * including resumed ones, are constructed not streaming, so they read
- * "Thought (...)" straight away. Counts are written out in full, never as
- * "1.4k".
+ * Wording follows the block's state, which needs two signals. Pi's
+ * `updateContent(message, isStreaming)` says when the *message* is over: it
+ * passes `true` on `message_start` and every `message_update`, `false` on
+ * `message_end` (`interactive-mode.js`). Within a streaming message, though,
+ * reasoning stops being the newest thing on screen long before that — as soon
+ * as the model writes text or calls a tool — and the message's own content
+ * shows exactly that. The component also stores the streaming flag, so
+ * re-renders that omit the argument — `invalidate()`, the Ctrl+T
+ * `setHideThinkingBlock()` toggle — derive the same answer. Hence
+ * "⠋ Thinking... (78 reasoning tokens)" while reasoning, "Thought (78 reasoning
+ * tokens)" once text or a tool call follows it. Historical messages, including
+ * resumed ones, are constructed not streaming, so they read "Thought (...)"
+ * straight away. Counts are written out in full, never as "1.4k".
  *
  * The spinner is derived from the clock rather than from a timer of our own.
  * Pi already re-renders the whole interface every 80 ms while a turn is in
  * flight, because its working indicator is a `Loader` (pi-tui
  * `components/loader.js`) ticking `ui.requestRender()`, and `updateContent` runs
  * on every one of those frames — so the braille glyph spins in step with Pi's
- * own indicator at no extra cost, and stops dead when the turn ends. Nothing
+ * own indicator at no extra cost, and stops when the reasoning run does. Nothing
  * here starts a process, socket or timer. If another extension hides the
  * working row (`ctx.ui.setWorkingVisible(false)`), the glyph still advances,
  * just once per streamed chunk rather than every 80 ms.
@@ -55,9 +58,9 @@
  * covers resumed sessions, which store usage per message), otherwise they are
  * estimated from the thinking text at four characters per token. Providers that
  * hide their reasoning (encrypted reasoning) report neither, and those blocks
- * keep the plain label, spinner aside. The count is per assistant message, so a
- * message with several thinking runs after some tool calls shows that total on
- * each line.
+ * keep the plain label, spinner aside. Wording and count are per assistant
+ * message, so a message with several thinking runs shows that total on each
+ * line, worded for the newest run.
  *
  * Caveat: this leans on Pi internals, so it may need updating after a Pi
  * upgrade. The tests in `~/.pi/agent/extensions-tests` render real components
@@ -108,7 +111,7 @@ const PATCHED = Symbol.for("pi.thinkingTokens.patched");
 
 /** The slice of an assistant message this extension can count. */
 interface CountableMessage {
-	content?: readonly { type: string; thinking?: string }[];
+	content?: readonly { type: string; thinking?: string; text?: string }[];
 	usage?: { reasoning?: number };
 }
 
@@ -133,6 +136,25 @@ function reasoningTokens(message: CountableMessage | undefined): number {
 	return Math.floor(chars / CHARS_PER_TOKEN);
 }
 
+/**
+ * Whether reasoning is the newest visible thing in the message. Blocks are
+ * scanned from the end, and ones Pi renders nothing for — an empty thinking
+ * block, text whose first characters have not arrived — are stepped over, so
+ * only output the user can actually see ends a thinking run.
+ */
+function reasoningIsCurrent(message: CountableMessage | undefined): boolean {
+	const content = message?.content ?? [];
+	for (let i = content.length - 1; i >= 0; i--) {
+		const block = content[i];
+		const visible =
+			block.type === "toolCall" ||
+			(block.type === "text" && !!block.text?.trim()) ||
+			(block.type === "thinking" && !!block.thinking?.trim());
+		if (visible) return block.type === "thinking";
+	}
+	return false;
+}
+
 /** Recover the wording from a label this extension produced. */
 function baseWording(label: unknown): string {
 	if (typeof label !== "string" || !label) return STREAMING_LABEL;
@@ -142,7 +164,9 @@ function baseWording(label: unknown): string {
 /**
  * The label for one message: wording for its state, plus its own count in
  * full — no `1.4k` abbreviation. `streaming` is Pi's own flag, true until
- * `message_end`; `frame` is a seam for tests. Exported for tests.
+ * `message_end`; the run itself is over as soon as visible output follows it,
+ * which `reasoningIsCurrent()` reads off the message. `frame` is a seam for
+ * tests. Exported for tests.
  */
 export function thinkingLabelFor(
 	message: CountableMessage | undefined,
@@ -152,12 +176,13 @@ export function thinkingLabelFor(
 ): string {
 	const tokens = reasoningTokens(message);
 	const count = tokens > 0 ? ` (${tokens} reasoning tokens)` : "";
-	const spinner = streaming ? `${frame} ` : "";
+	const running = streaming && reasoningIsCurrent(message);
+	const spinner = running ? `${frame} ` : "";
 	// Wording someone else chose (settings, another extension) wins; ours does not.
 	const wording = base ? baseWording(base) : undefined;
 	const borrowed = wording && !OWNED_LABELS.has(wording) ? wording : undefined;
 	if (borrowed) return `${spinner}${borrowed}${count}`;
-	if (streaming) return `${spinner}${STREAMING_LABEL}${count}`;
+	if (running) return `${spinner}${STREAMING_LABEL}${count}`;
 	// A finished block with nothing to report just reads "Thought".
 	return `${COMPLETE_LABEL}${count}`;
 }
@@ -179,7 +204,8 @@ export function installThinkingTokenLabels(): () => void {
 		// Because the count suffix is recognisable, Pi's own label survives both
 		// its global `setHiddenThinkingLabel()` fan-out and repeated re-renders.
 		// Re-renders that omit `isStreaming` inherit the component's own flag,
-		// which is how Pi tells a finished block from one still being streamed.
+		// which says whether the message is still being streamed; whether this
+		// particular thinking run still is comes from the message's content.
 		this.hiddenThinkingLabel = thinkingLabelFor(message, this.hiddenThinkingLabel, isStreaming ?? this.isStreaming ?? false);
 		return original.call(this, message, isStreaming);
 	};
